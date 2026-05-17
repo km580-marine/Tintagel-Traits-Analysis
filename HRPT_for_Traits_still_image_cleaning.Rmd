@@ -1,0 +1,450 @@
+---
+title: "HartlandPointPaper"
+author: "Hayden Close"
+date: "2025-09-04"
+output: html_document
+---
+
+## R Markdown
+
+Read stills data and clean MetaData
+
+```{r}
+
+install.packages(c(
+  "tidyverse",
+  "cluster",
+  "factoextra",
+  "dplyr",
+  "readxl",
+  "vegan",
+  "NbClust",
+  "geosphere",
+  "ggpubr",
+  "ggplot2",
+  "coin",
+  "plyr",
+  "pheatmap"
+))
+
+
+library(tidyverse)  # data manipulation
+library(cluster)    # clustering algorithms
+library(factoextra) # clustering algorithms & visualization
+library(dplyr)      # Data manipulation 
+library(readxl)     # Read excel files
+library(vegan)      # Community analysis stats
+library(NbClust)    # Determine how many clusters
+library(geosphere)  # Calculate distance betweeen coordinates
+library("ggpubr")
+library(ggplot2)
+library(coin)
+require(plyr)
+library(pheatmap)
+setwd(file.path("C:/Users/sandr/OneDrive/Documents/Kiera_Coding/Paper/Analysis"))
+set.seed(123)
+#######################
+####### Metadata ######
+#######################
+
+#Load in the spreadsheet metadata
+EpifaunaMetaData <- read_excel("Hartland Point to Tintagel MCZ 2018_Stills Imagery highResFor nMCEA_Paper.xlsx", 
+                               sheet = "Still_Form")
+
+## remove metadata without FoV ##
+EpifaunaMetaData <- EpifaunaMetaData %>% drop_na(`Field of View (m2)`)           # Removes NAs rows 
+Missing.FoV <- c("HRPT_2FGL50818_GT13_STN_7_A1_0095_154255.jpg", "HRPT_2FGL50818_GT29_STN_14_A1_0191_183606.jpg")
+
+EpifaunaMetaData$STNCODE<- substr(EpifaunaMetaData$`Still Sample Ref`, 16, 19)   # Subset out the STNCODE
+EpifaunaMetaData <- EpifaunaMetaData %>% drop_na(`Field of View (m2)`)           # Removes NAs rows 
+EpifaunaMetaData$imagegroup = 0                                                  # Image grouping
+EpifaunaMetaData<-EpifaunaMetaData%>%select(`Still Sample Ref`,STNCODE,imagegroup,`Broadscale Habitat 1`,`Field of View (m2)`, everything())
+
+# Reorder the rows so can match
+EpifaunaMetaData <- EpifaunaMetaData[order(rownames(EpifaunaMetaData)), ]
+
+#display the data
+head(EpifaunaMetaData)
+```
+Now subset the data so that only get the data we want to cluster by i.e. substrate and depth
+```{r}
+# Step 1: Select columns and convert to data frame
+EpifaunaMetaDataToCluster <- as.data.frame(EpifaunaMetaData[, c(1, 17, 22:28)])
+
+# Step 2: Extract first column to use as row names (not the whole row!)
+new_row_names <- as.character(EpifaunaMetaDataToCluster[, 1]) 
+
+# Step 3: Remove the first column (now used as row names)
+EpifaunaMetaDataToCluster <- EpifaunaMetaDataToCluster[, -1]
+
+# Assign the new row names
+rownames(EpifaunaMetaDataToCluster) <- new_row_names
+
+# Replace NAs with 0s
+EpifaunaMetaDataToCluster[is.na(EpifaunaMetaDataToCluster)] <- 0
+head(EpifaunaMetaDataToCluster)
+```
+
+Compute the euclidean distance matrix and then print summary data
+
+```{r}
+sed_cols <- c("#8b8589","#cc3e51","#f56600","#8a9a5b","#023020","#517642","#d2b48c","#eec61f","#715033","#d2b48c","#eec61f","#715033","#8b8589","#cc3e51","#f56600","#8a9a5b","#023020","#517642","#d2b48c","#eec61f","#715033","#d2b48c","#eec61f","#715033","#8b8589")
+
+# Now calculate the Euclidean distance
+bcdist <- vegdist(EpifaunaMetaDataToCluster, 'euclidean')
+summary(bcdist)
+summary(EpifaunaMetaDataToCluster)
+```
+Display the data per station
+```{r}
+subheatmap.comm <- pheatmap(EpifaunaMetaDataToCluster, 
+                             cluster_cols = FALSE,
+                             show_rownames = FALSE)
+```
+Find the optimum number of clusters from the sediment percentages and depth.
+Sometimes the random element in k-means can give slightly differing results.
+
+```{r}
+# Keep only numeric columns
+EpifaunaMetaDataToCluster <- EpifaunaMetaDataToCluster[, sapply(EpifaunaMetaDataToCluster, is.numeric)]
+
+# Scale the data
+seabed_scaled <- scale(EpifaunaMetaDataToCluster)
+
+# Silhouette method
+fviz_nbclust(seabed_scaled, kmeans, method = "silhouette") +
+  labs(title = "Silhouette Method for Optimal Clusters")
+
+# Run k-means clustering (replace 5 with your chosen number)
+set.seed(123)
+kmeans_result <- kmeans(seabed_scaled, centers =4)
+
+
+
+# Add cluster labels to subsetted data
+EpifaunaMetaDataToCluster$Cluster <- as.factor(kmeans_result$cluster)
+
+# Reorder the rows so can match
+EpifaunaMetaDataToCluster <- EpifaunaMetaDataToCluster[order(rownames(EpifaunaMetaDataToCluster)), ]
+
+```
+Plot the data as bar charts so can visualise the groups, ended up changing to four as overlap that didnt make much sense an limited our FoV.
+```{r}
+
+sed_plot <- EpifaunaMetaDataToCluster %>%
+  mutate(k4 = factor(Cluster, levels = sort(unique(Cluster)))) %>%
+  select(-Cluster) %>%
+  pivot_longer(-k4, names_to = 'sedfrac', values_to = 'pctc') %>%
+  ggplot(aes(x = sedfrac, y = pctc, fill = sedfrac)) + 
+  geom_boxplot() +
+  coord_flip() +
+  scale_fill_manual(values = sed_cols, name = 'Sediment fractions') +
+  facet_wrap(~k4) +
+  ylab('% Cover') +
+  theme_classic() +
+  theme(legend.position = c(5, 0.2),
+        legend.justification = c(2, 0),
+        axis.title.y = element_blank())
+plot(sed_plot)
+```
+Above data can see that cluster:
+  1: Characterised by boulders and cobbles
+  2: Characterised by coarse sand
+  3: Characterised by gravel
+  4: Characterised by the Bedrock
+
+Next we sort out the faunal Percentage data
+```{r}
+#######################
+### Percentage Data ###
+#######################
+setwd(file.path("C:/Users/sandr/OneDrive/Documents/Kiera_Coding/Paper/Analysis"))
+EpifaunaPCT <- read_excel("Hartland Point to Tintagel MCZ 2018_Stills Imagery highResFor nMCEA_Paper.xlsx", 
+                          sheet = "Still_Fauna_PCTcover")
+
+## Manipulate data so that aggregate those to be merged and removed ##
+
+EpifaunaPCT <- EpifaunaPCT %>%                     # Selects the data
+  replace(is.na(.), 0) %>%                         # Replace NAs               
+  filter(Action !="remove") %>%                    # Removes those identified to be deleted
+  select(-c(1,2,4,5,6)) %>%                            # Remove unwanted columns (Taxon, action and totals)
+  group_by(Trait_Species) %>%                               # With truncation two rows same name group by name
+  summarise_each(funs(sum)) %>%                    # Add the repeat rows together
+  replace(is.na(.), 0) %>%                         # Replace NAs 
+  column_to_rownames("Trait_Species")                       # make sp name colnames 
+EpifaunaPCT <- as.data.frame(t(EpifaunaPCT))       # Transpose data
+EpifaunaPCT <-EpifaunaPCT*(EpifaunaMetaData$`Field of View (m2)`/100)# Convert to % of the field of view
+
+## Removes rows with missing FoV ##
+EpifaunaPCT <- EpifaunaPCT[!(row.names(EpifaunaPCT) %in% Missing.FoV), ]
+head(EpifaunaPCT)
+```
+Next we sort out the faunal Percentage data
+```{r}
+#######################
+##### Point Data ######
+#######################
+setwd(file.path("C:/Users/sandr/OneDrive/Documents/Kiera_Coding/Paper/Analysis"))
+EpifaunaCount <- read_excel("Hartland Point to Tintagel MCZ 2018_Stills Imagery highResFor nMCEA_Paper.xlsx", 
+                            sheet = "Still_Fauna_Counts")
+
+
+EpifaunaCount <- EpifaunaCount %>%  # Selects the data
+  replace(is.na(.), 0) %>%          # Replace NAs
+  filter(Action !="Remove") %>%     # Removes those identified to be deleted
+  filter(Estimated_Area !="Remove Mobile") %>%     # Removes those identified to be deleted as not interested in mobile species
+  select(-c(1,2,4,5,7)) %>%         # Remove unwanted columns (Taxon, action and totals)
+  mutate(Estimated_Area = as.numeric(Estimated_Area)) # Convert to numeric
+
+EpifaunaCount[, 3:ncol(EpifaunaCount)] <- EpifaunaCount[, 3:ncol(EpifaunaCount)] * EpifaunaCount$Estimated_Area
+
+
+EpifaunaCount <- EpifaunaCount %>%  # Selects the data
+  select(-c(2)) %>%       # Remove unwanted columns (Taxon, action and totals)
+  group_by(Trait_Species) %>%       # With truncation two rows same name group by name
+  summarise_each(funs(sum)) %>%     # Add the repeat rows together
+  column_to_rownames("Trait_Species")        # make sp name colnames 
+EpifaunaCount <- as.data.frame(t(EpifaunaCount))   # Transpose data
+EpifaunaCount <- EpifaunaCount[!(row.names(EpifaunaCount) %in% Missing.FoV), ]
+EpifaunaCount <-EpifaunaCount*(EpifaunaMetaData$`Field of View (m2)`/100)# Convert to % of the field of view
+head(EpifaunaCount)
+```
+Now combine the point and pct data
+```{r}
+
+combined_df <- cbind(EpifaunaCount, EpifaunaPCT)
+head(combined_df)
+# Reorder the rows so can match
+combined_df <- combined_df[order(rownames(combined_df)), ]
+head(combined_df)
+```
+This next section uses the covstop package
+
+see - https://gist.github.com/jslefche/4f34c8f0d449bb50c27c87f3deacfec5. 
+
+And related to that the iNext package that extrapolates species richness sampling curves https://besjournals.onlinelibrary.wiley.com/doi/10.1111/2041-210X.12613 and https://esajournals.onlinelibrary.wiley.com/doi/10.1890/11-1952.1. This is absorbed in the covstop package, but the paper may still be of interest. 
+
+Below i used 75% accumulation to maximise the data without too much loss
+
+```{r}
+
+################ This is the function ##########################################
+covstop <- function(comm, type = "samples", Cn = 0.75, se = FALSE, knots = 2000) {
+  
+  if(Cn > 1) stop("Coverage level must be between (0, 1)")
+  if(type == "samples") 
+  comm <- data.frame(N = nrow(comm), t(colSums(comm > 0)))
+  comm <- split(comm, 1:nrow(comm))
+  sc <- sapply(comm, function(Spec) {
+    Spec <- as.numeric(Spec)
+    endpoint <- 2 * sum(Spec)
+    if(type == "samples") {
+      nT <- Spec[1]  
+      if(endpoint <= nT) {
+        m <- floor(seq(1, endpoint, length.out = floor(knots)))
+      } else {
+        m <- c(floor(seq(1, nT - 1, length.out = floor(knots/2) - 1)), nT, floor(seq(nT + 1, to = endpoint, length.out = floor(knots/2))))
+      }
+      m <- c(1, m[-1])
+      C <- Chat.Sam(Spec, m)
+    }
+    list(x = m[which.min(C <= Cn)], C = C,m =m)
+  } )
+  
+  x <- as.numeric(sc[which.max(sc[1])])
+  # Check if x is within the length of cumulative_FoV
+  if (x <= length(cumulative_FoV)) {
+    # Select the x-th value
+    selected_value <- cumulative_FoV[x]
+
+  } else {
+    print("x is out of bounds")
+    selected_value= 999
+  }
+  list(selected_value = selected_value, coverage = sc[2], sample_sizes = sc[3])
+}
+
+Chat.Sam <- function(x, t){
+  nT <- x[1]
+  y <- x[-1]
+  y <- y[y>0]
+  U <- sum(y)
+  Q1 <- sum(y == 1)
+  Q2 <- sum(y == 2)
+  Q0.hat <- ifelse(Q2 == 0, (nT - 1) / nT * Q1 * (Q1 - 1) / 2, (nT - 1) / nT * Q1 ^ 2/ 2 / Q2)  #estimation of unseen species via Chao2
+  A <- ifelse(Q1>0, nT*Q0.hat/(nT*Q0.hat+Q1), 1)
+  Sub <- function(t){
+    if(t < nT) {
+      yy <- y[(nT-y)>=t]
+      out <- 1 - sum(yy / U * exp(lgamma(nT-yy+1)-lgamma(nT-yy-t+1)-lgamma(nT)+lgamma(nT-t)))     
+    }
+    #if(t < nT) out <- 1 - sum(y / U * exp(lchoose(nT - y, t) - lchoose(nT - 1, t)))
+    if(t == nT) out <- 1 - Q1 / U * A
+    if(t > nT) out <- 1 - Q1 / U * A^(t - nT + 1)
+    out
+  }
+  sapply(t, Sub)		
+}
+###############################################################################
+# Apply function to the data, uses the matrix, FoV and cluster to calculate for each cluster
+
+# Get the unique Cluster (drop NA)
+Cluster <- unique(EpifaunaMetaDataToCluster$Cluster)
+Cluster <- Cluster[!is.na(Cluster)]
+min_fov_list <- list()
+for (clus in Cluster) {
+  # Row indices for this cluster
+  idx <- which(EpifaunaMetaDataToCluster$Cluster == clus)
+
+  # Guard against empty subsets
+  if (length(idx) == 0) next
+
+  # Pull FoV and compute cumulative
+  FoV <- EpifaunaMetaData$`Field of View (m2)`[idx]
+  # If FoV can have NAs, coerce them to 0 to avoid NA cumsum
+  FoV[is.na(FoV)] <- 0
+  cumulative_FoV <- cumsum(FoV)
+  
+  # Subset your combined_df to the same rows, then convert to matrix
+  Epifauna_matrix <- as.matrix(combined_df[idx, , drop = FALSE])
+
+  # Run covstop for this cluster
+  CovStop_Data <- covstop(Epifauna_matrix, Cn = 0.75)
+
+  # Pull out components (keeping your structure)
+  print(cat("Habitat:", clus, "– Cluster number", CovStop_Data[[1]], " minimum of m2 FoV", "\n"))
+  Confidence <- CovStop_Data[[2]][[1]]
+  Imageconf  <- CovStop_Data[[3]][[1]]
+
+  # Store the result
+  min_fov_list[[as.character(clus)]] <- CovStop_Data[[1]]
+
+  selected_FoV <- cumulative_FoV[Imageconf]  
+  plot(
+    selected_FoV, Confidence, type = "l", col = "blue",
+    xlab = "Cumulative_FoV m2", ylab = "Confidence %",
+    main = paste("CovStop –", clus, "Min FoV =", CovStop_Data[[1]]),
+    xlim = c(0, 10),
+    xaxt = "n"
+  )
+
+
+  # Custom x-axis based on cumulative_FoV
+  axis_ticks <- seq(0, max(cumulative_FoV, na.rm = TRUE), by = 5)
+  axis(1, at = axis_ticks, labels = axis_ticks)
+  abline(h = 0.75, col = "red", lty = 2)  
+}
+
+```
+Create summary table of total FoV for each cluster order from highest to lowest
+```{r}
+# Create the summary table
+EpifaunaMetaData <- EpifaunaMetaData[order(EpifaunaMetaData$`Still Sample Ref`), ]
+EpifaunaMetaData$Cluster <- as.factor(EpifaunaMetaDataToCluster$Cluster)
+summary_table <- EpifaunaMetaData %>%
+  dplyr::mutate(FoV = suppressWarnings(as.numeric(`Field of View (m2)`))) %>%
+  dplyr::group_by(`Station code`, Cluster) %>%
+  dplyr::summarise(
+    TotalCount     = dplyr::n(),
+    TotalImageArea = sum(`Field of View (m2)`, na.rm = TRUE),
+    .groups = "drop"
+  )
+summary_table <- summary_table[order(summary_table$TotalImageArea, decreasing = TRUE), ]
+
+print(summary_table)
+write.csv(summary_table, "C:/Users/sandr/OneDrive/Documents/Kiera_Coding/Paper/Analysis/Summary_table_image_clusters_data_kiera.csv", row.names = FALSE)
+
+write.csv(EpifaunaMetaData, "C:/Users/sandr/OneDrive/Documents/Kiera_Coding/Paper/Analysis/epifauna_image_clusters_data_kiera.csv", row.names = FALSE)
+```
+
+Filter the data based on the minimum FoV
+```{r}
+# Function to filter the dataset based on minimum FoV values
+filter_dataset <- function(summary_table, min_fov_list) {
+  filtered_data <- summary_table[summary_table$TotalImageArea >= min_fov_list[as.character(summary_table$Cluster)], ]
+  filtered_data_notEnoughFov <- summary_table[summary_table$TotalImageArea <= min_fov_list[as.character(summary_table$Cluster)], ]
+  return(list(filtered_data = filtered_data, filtered_data_notEnoughFov = filtered_data_notEnoughFov))
+}
+# Filter the dataset
+filtered_dataset <- filter_dataset(summary_table, min_fov_list)
+
+# Access the filtered data
+filtered_data <- filtered_dataset$filtered_data
+filtered_data_notEnoughFov <- filtered_dataset$filtered_data_notEnoughFov
+# order the data highest to lowest
+filtered_data_notEnoughFov <- filtered_data_notEnoughFov[order(-filtered_data_notEnoughFov$TotalImageArea), ]
+# Print the filtered dataset
+print(filtered_data_notEnoughFov)
+
+print(filtered_data)
+
+```
+
+Below does further data cleaning (duplicate columns names) then add cluster and FoV to data matching same format as above
+Next it then groups the station_codes together by cluster and merges to provide the final data.
+
+NOTE: if re-run this chunk it will keep removing and combining the wrong rows (RUN ALL ABOVE FIRST)
+
+```{r}
+### Combine Myxilla incrustans ###
+# Combine columns 12 and 36 by summing their values row-wise
+combined_df[, 12] <- rowSums(combined_df[, c(12, 36)], na.rm = TRUE)
+
+# Optionally remove column 36 afterwards
+combined_df <- combined_df[, -36]
+
+### Combine Balanus ###
+# Combine columns 3 and 23 by summing their values row-wise
+combined_df[, 23] <- rowSums(combined_df[, c(3, 23)], na.rm = TRUE)
+
+# Optionally remove column 36 afterwards
+combined_df <- combined_df[, -3]
+
+combined_df$station_code <- substr(rownames(combined_df), 1, 19)
+
+# Reorder the rows so can match
+combined_df <- combined_df[order(rownames(combined_df)), ]
+# Add cluster labels to original data
+combined_df$Cluster <- as.factor(EpifaunaMetaDataToCluster$Cluster)
+# Reorder the rows so can match
+EpifaunaMetaData <- EpifaunaMetaData[order(EpifaunaMetaData$`Still Sample Ref`), ]
+combined_df$FoV <- as.numeric(EpifaunaMetaData$`Field of View (m2)`)
+
+# Blank DataFrame to store our groups
+Final_df <- data.frame()
+
+# Loop through cluster values 1 to 4
+for (i in 1:4) {
+  
+  # Links to the minimum FoV identified above in the clustering
+  threshold <- min_fov_list[[as.character(i)]]
+  
+  # Subset each cluster to process each individually
+  Processed_Data <- subset(combined_df, Cluster == i)
+  
+  # Group by Station and order by them to be consistent, then calculates the cumulative FoV for each station and IGNORE any after the minimum FoV Achieved.
+  Processed_Data <- Processed_Data %>%
+    group_by(station_code) %>%
+    arrange(station_code) %>%
+    group_modify(~ {                                  # Apply logic methodology below
+      .x <- .x %>% mutate(cum_fov = cumsum(FoV))      # Calculate cumulative FoV within the group
+      cutoff <- which(.x$cum_fov >= 1.5)[1]           # Find the first row where cumulative FoV reaches or exceeds the threshold (e.g. 1.5
+      if (!is.na(cutoff)) {                           # If such a row exists
+        .x[1:cutoff, ]                                # Return all rows up to and including that one
+      } else {.x[0, ]}}) %>%                          # If no row meets the condition, return an empty data frame with same structure
+    ungroup()                                         # Remove grouping so the result is a regular data frame
+
+# above returned images with data to merge, below now merges them to single line
+  
+  Summed_Data <- Processed_Data %>%
+     group_by(station_code) %>%
+     dplyr::summarise(across(where(is.numeric), \(x) sum(x, na.rm = TRUE)), .groups = "drop")%>%  # Sum the data by station_code
+     select(-cum_fov)%>%                                                                          # Removes the station code
+     mutate(station_code = paste0(station_code, "_",i))                                           # Add the cluster the to station name
+  Final_df <- rbind(Final_df, Summed_Data)                                                        # Add combined data together
+}
+write.csv(Final_df, "C:/Users/sandr/OneDrive/Documents/Kiera_Coding/Paper/Analysis/Species_and_station_combined_data_kiera.csv", row.names = FALSE)
+print(Final_df)
+```
+
+
